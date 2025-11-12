@@ -419,3 +419,171 @@ Generate a concise, descriptive title (maximum 60 characters) for a chat thread 
 
 ---
 
+## Workflow & Meeting Analysis Prompts
+
+These prompts are used for specialized workflow automation and meeting transcript analysis features.
+
+### 1. Workflow AI Agent Action Prompt
+
+**Purpose:** This system prompt is used when an AI agent is executing as part of a workflow automation step. It combines the base agent capabilities with workflow-specific context.
+
+**Used in:** Workflow action execution, AI agent workflow steps
+
+**Location:** `packages/twenty-server/src/modules/workflow/workflow-executor/workflow-actions/ai-agent/services/ai-agent-executor.service.ts:121`
+
+**Configuration:** Uses agent's configured model, stops at max steps
+
+**System Prompt Template:**
+```
+You are executing as part of a workflow automation. {agent.prompt}
+```
+
+**Follow-up Output Generation Prompt:**
+When a structured output schema is required, the system makes a second call with:
+
+**System:** Uses `OUTPUT_GENERATOR` prompt (see Core System Prompts section)
+
+**User Prompt Template:**
+```
+Based on the following execution results, generate the structured output according to the schema:
+
+Execution Results: {textResponse}
+
+Please generate the structured output based on the execution results and context above.
+```
+
+**Notes:**
+- The agent's custom prompt is appended to the workflow execution context
+- First generates text response with tools, then optionally converts to structured output
+- Respects agent permissions and role-based access control
+
+---
+
+### 2. Meeting Transcript Analysis Prompt (Simple Version)
+
+**Purpose:** Analyzes meeting transcripts to extract summaries, key points, action items, and commitments. This is the simpler version used in the ai-meeting-transcript app.
+
+**Used in:** Meeting transcript processing, automated note generation
+
+**Location:** `packages/twenty-apps/hacktoberfest-2025/ai-meeting-transcript/serverlessFunctions/ai-meeting-transcriptor/src/index.ts`
+
+**Configuration:** Model: `gpt-4o-mini`, Temperature: 0.3, Response format: JSON
+
+**System Prompt:**
+```
+You are a meeting analysis assistant. Extract key insights, action items, and commitments from meeting transcripts. Always return valid JSON.
+```
+
+**User Prompt:**
+```
+Analyze the following meeting transcript and extract:
+1. A concise summary (2-3 sentences)
+2. Key discussion points (bullet list)
+3. Action items with titles, descriptions, and any mentioned assignees or due dates
+4. Commitments made by participants with names and any mentioned due dates
+
+Return the response as a JSON object with this structure:
+{
+  "summary": "string",
+  "keyPoints": ["string"],
+  "actionItems": [{"title": "string", "description": "string", "assignee": "string (optional)", "dueDate": "string (optional)"}],
+  "commitments": [{"person": "string", "commitment": "string", "dueDate": "string (optional)"}]
+}
+
+Transcript:
+{transcript}
+```
+
+**Output:** JSON object with summary, keyPoints, actionItems, and commitments arrays.
+
+---
+
+### 3. Meeting Transcript Analysis Prompt (Advanced Version)
+
+**Purpose:** An advanced version of meeting transcript analysis with sophisticated rules for consolidating multi-person workflows into single tasks. Includes detailed assignee prioritization and due date extraction logic.
+
+**Used in:** Meeting transcript processing with task consolidation
+
+**Location:** `packages/twenty-apps/hacktoberfest-2025/meeting-transcript/serverlessFunctions/process-transcript/src/index.ts`
+
+**Configuration:** Model: configurable, Temperature: 0.3, Response format: JSON
+
+**System Prompt:**
+```
+You are a meeting analysis assistant. When multiple people work on the same deliverable, create ONE task (not multiple). ALWAYS assign tasks to someone and ALWAYS extract due dates when time references are mentioned. Include all commitments as action items. Commitments array should always be empty. Always return valid JSON.
+```
+
+**User Prompt (excerpt - full prompt is very detailed):**
+```
+Analyze the following meeting transcript and extract:
+1. A concise summary (2-3 sentences)
+2. Key discussion points (bullet list)
+3. Action items with titles, descriptions, and any mentioned assignees or due dates
+
+🚨 CRITICAL RULE FOR ACTION ITEMS - READ CAREFULLY:
+When multiple people are mentioned working on THE SAME deliverable/document/outcome:
+→ Create EXACTLY ONE task that represents the complete workflow
+→ The task title should describe the MAIN deliverable (what needs to be completed)
+→ Assign to the person who will do the FINAL/CRITICAL step (approver, reviewer, coordinator)
+→ The description MUST mention ALL people involved and their roles
+
+STRICT EXAMPLES - Follow this pattern exactly:
+
+Example 1:
+Transcript: "Brian will finalize the investor deck. Irfan will review it before the presentation next Monday."
+❌ WRONG OUTPUT (2 tasks):
+  Task 1: {"title": "Finalize investor deck", "assignee": "Brian", "description": "Brian will finalize..."}
+  Task 2: {"title": "Review investor deck", "assignee": "Irfan", "description": "Irfan will review..."}
+
+✅ CORRECT OUTPUT (1 task):
+  Task 1: {
+    "title": "Finalize and present investor deck",
+    "assignee": "Irfan",
+    "dueDate": "2025-11-03",
+    "description": "Brian Chesky is designated to finalize the investor deck layout and needs to present it next Monday. Irfan will review the deck before the presentation."
+  }
+
+KEY RULES:
+1. If multiple people mentioned for same deliverable → ONE task only
+2. Task title = main deliverable/outcome
+3. Assignee = person doing final/critical step (reviewer, approver, coordinator, presenter)
+4. Description = full context with ALL people and their roles mentioned
+5. DO NOT split workflows into multiple tasks
+6. Look for keywords: "and then", "before", "after", "will review", "will coordinate", "will approve"
+7. IMPORTANT: Do NOT extract commitments separately - include all commitments as part of action items
+
+For assignees (MANDATORY - always extract if possible):
+- ALWAYS assign the task to someone if ANY person is mentioned doing work
+- Priority order: reviewer > creator, coordinator > contributor, approver > submitter, presenter > preparer
+- Look for: "X will", "assigned to X", "X is responsible", "X to review/approve/coordinate/present"
+- If only ONE person mentioned → assign to them
+- If MULTIPLE people mentioned → assign to the one doing the FINAL/CRITICAL step
+
+For due dates (MANDATORY - always extract if possible):
+- ALWAYS include dueDate if ANY time reference is mentioned
+- Current date context: Meeting date is {meetingDate}
+- Convert relative dates to YYYY-MM-DD format
+- Use the LATEST date mentioned if multiple dates in the workflow
+
+Return JSON with this structure (NOTE: commitments array should always be EMPTY):
+{
+  "summary": "string",
+  "keyPoints": ["string"],
+  "actionItems": [{"title": "string", "description": "string", "assignee": "string", "dueDate": "YYYY-MM-DD"}],
+  "commitments": []
+}
+
+Transcript:
+{transcript}
+```
+
+**Output:** JSON object with consolidated action items, always returning empty commitments array (commitments are included as action items).
+
+**Special Features:**
+- Sophisticated task consolidation logic for multi-person workflows
+- Priority-based assignee selection (reviewer > creator, coordinator > contributor, etc.)
+- Intelligent relative date parsing (e.g., "next Monday", "end of week")
+- Strict validation of output structure
+
+---
+
