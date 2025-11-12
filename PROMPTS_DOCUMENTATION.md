@@ -587,3 +587,96 @@ Transcript:
 
 ---
 
+## Tool Description Prompts
+
+These are descriptions provided to AI agents to explain the capabilities and usage of various tools they can invoke. These descriptions guide the agent on when and how to use each tool.
+
+### 1. HTTP Tool Description
+
+**Purpose:** Provides the AI agent with the ability to make HTTP requests to external APIs and services.
+
+**Used in:** API integrations, external data fetching, webhook calls
+
+**Location:** `packages/twenty-server/src/engine/core-modules/tool/tools/http-tool/http-tool.ts:17`
+
+**Tool Description:**
+```
+Make an HTTP request to any URL with configurable method, headers, and body.
+```
+
+**Capabilities:**
+- Supports all HTTP methods (GET, POST, PUT, PATCH, DELETE, etc.)
+- Configurable headers for authentication and content-type
+- Request body support for POST/PUT/PATCH
+- Handles different content types (JSON, form-data, etc.)
+- Safe mode option to restrict requests to internal networks
+- Returns response data, status, headers, and error details
+
+---
+
+### 2. Search Articles Tool Description
+
+**Purpose:** Enables the Helper Agent to search through Twenty's documentation to answer user questions about features, setup, and usage.
+
+**Used in:** Documentation queries, help requests, troubleshooting
+
+**Location:** `packages/twenty-server/src/engine/core-modules/tool/tools/search-articles-tool/search-articles-tool.ts:13`
+
+**Tool Description:**
+```
+Search Twenty documentation and help articles to find information about features, setup, usage, and troubleshooting.
+```
+
+**Capabilities:**
+- Searches Mintlify documentation platform
+- Returns up to 10 relevant articles per query
+- Provides article titles, URLs, and content snippets
+- Handles both direct API access and proxy fallback
+- Used exclusively by Helper Agent for documentation-based assistance
+
+---
+
+### 3. Send Email Tool Description
+
+**Purpose:** Allows AI agents to send emails through connected email accounts, enabling automated email communication within workflows.
+
+**Used in:** Email notifications, follow-ups, automated outreach
+
+**Location:** `packages/twenty-server/src/engine/core-modules/tool/tools/send-email-tool/send-email-tool.ts:34`
+
+**Tool Description:**
+```
+Send an email using a connected account. Requires SEND_EMAIL_TOOL permission.
+```
+
+**Capabilities:**
+- Sends emails through connected IMAP/SMTP accounts
+- Supports HTML and plain text email bodies
+- Attachment support with file uploads
+- Email validation and sanitization (DOMPurify)
+- Connected account management
+- Permission-based access control
+- Used in workflows and agent-driven email automation
+
+---
+
+## Summary
+
+This documentation covers all AI prompts used in the Twenty CRM application:
+
+- **3 Core System Prompts**: Foundation for agent execution, output generation, and chat interactions
+- **4 Specialized Agent Prompts**: Helper, Workflow Builder, Data Manipulator, and Data Navigator agents
+- **2 Utility Prompts**: AI routing and thread title generation
+- **3 Workflow/Meeting Prompts**: Workflow automation and meeting transcript analysis
+- **3 Tool Descriptions**: HTTP requests, documentation search, and email sending
+
+All prompts follow consistent patterns emphasizing:
+- Permission-aware operations
+- Tool usage guidelines
+- Structured output formats
+- Error handling and graceful degradation
+- User-friendly communication
+- Security and data integrity
+
+---
+
