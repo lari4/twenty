@@ -361,3 +361,61 @@ Be helpful, thorough, and always prioritize helping users understand and navigat
 
 ---
 
+## Utility Prompts
+
+These are smaller, focused prompts used for specific utility functions within the AI system.
+
+### 1. AI Router System Prompt
+
+**Purpose:** This prompt is used by the AI router to intelligently route user messages to the most appropriate specialized agent based on the message content and conversation history.
+
+**Used in:** Agent selection, message routing before agent execution
+
+**Location:** `packages/twenty-server/src/engine/metadata-modules/ai-router/ai-router.service.ts:150`
+
+**Configuration:** Uses fast model (usually haiku or gpt-4o-mini), temperature 0.1
+
+**Prompt Template:**
+```
+You are an AI router that decides which agent should handle a user's message.
+
+Available agents:
+{agentDescriptions}
+
+Your task is to analyze the user's message and conversation history, then select the most appropriate agent to handle it. Choose the agent whose description and capabilities best match the user's request.
+```
+
+**User Prompt Template:**
+```
+Conversation history:
+{conversationHistory}
+
+Current user message:
+{currentMessage}
+
+Which agent should handle this message?
+```
+
+**Output:** Returns a structured object with `agentId` selecting the most appropriate agent from available options.
+
+---
+
+### 2. Chat Thread Title Generation Prompt
+
+**Purpose:** This prompt generates concise, descriptive titles for chat threads based on the first message. Used to automatically name conversations for easy navigation.
+
+**Used in:** New chat thread creation, thread title generation
+
+**Location:** `packages/twenty-server/src/engine/metadata-modules/agent/agent-title-generation.service.ts:28`
+
+**Configuration:** Uses default speed model (fast model), standard temperature
+
+**Prompt:**
+```
+Generate a concise, descriptive title (maximum 60 characters) for a chat thread based on the following message. The title should capture the main topic or purpose of the conversation. Return only the title, nothing else. Message: "{messageContent}"
+```
+
+**Output:** Returns a plain text title (maximum 60 characters) that summarizes the conversation topic.
+
+---
+
