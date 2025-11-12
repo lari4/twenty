@@ -178,3 +178,135 @@ This document provides a comprehensive overview of all AI agent workflows and pi
 
 ---
 
+## 3. Workflow AI Action Pipeline
+
+**Purpose:** Executes AI agents as part of automated workflows, with optional structured output generation for use in subsequent workflow steps.
+
+**Components:**
+- Workflow Trigger (DATABASE_EVENT, MANUAL, CRON, WEBHOOK)
+- AI Agent Executor Service
+- Tool Adapter Service
+- Output Generator (optional)
+
+**Data Flow:**
+
+```
+┌─────────────────────────────────────────┐
+│   Workflow Trigger Fires                │
+│  - Database event (e.g., new lead)      │
+│  - Manual trigger by user               │
+│  - Scheduled cron job                   │
+│  - Webhook from external system         │
+└────────────┬────────────────────────────┘
+             │
+             │ Workflow context data:
+             │ - Trigger payload
+             │ - Previous step outputs
+             │ - Workflow variables
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   AI Agent Workflow Action Step         │
+│  Configuration:                         │
+│  - agentId: selected agent              │
+│  - userPrompt: instruction              │
+│  - outputSchema: (optional) structure   │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   AI Agent Executor Service             │
+│  1. Resolve agent configuration         │
+│  2. Get agent role permissions          │
+│  3. Generate tools based on perms       │
+│  4. Build system prompt                 │
+└────────────┬────────────────────────────┘
+             │
+             │ System Prompt Template:
+             │ "You are executing as part of a workflow
+             │  automation. {agent.prompt}"
+             │
+             │ User Prompt: from workflow config
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   generateText() - Phase 1              │
+│  - Agent's configured model             │
+│  - Tools: based on role permissions     │
+│  - Max steps: configured limit          │
+│  - Can call tools (DB queries, HTTP)    │
+└────────────┬────────────────────────────┘
+             │
+             │ Returns:
+             │ - Text response
+             │ - Tool call history
+             │ - Token usage
+             │
+             ▼
+        ┌────┴────┐
+        │         │
+        │ Has     │ No
+        │ Output  ├────────────────────┐
+        │ Schema? │                    │
+        │         │                    │
+        └────┬────┘                    │
+             │ Yes                     │
+             ▼                         │
+┌─────────────────────────────────────┐   │
+│   generateObject() - Phase 2        │   │
+│  System: OUTPUT_GENERATOR prompt    │   │
+│  "Convert execution results into    │   │
+│   structured format..."             │   │
+│                                     │   │
+│  User Prompt:                       │   │
+│  "Based on the following execution  │   │
+│   results, generate structured      │   │
+│   output according to schema:       │   │
+│   Execution Results: {textResponse}"│   │
+│                                     │   │
+│  Schema: Zod schema from config     │   │
+└────────────┬────────────────────────┘   │
+             │                             │
+             │ Returns:                    │
+             │ - Structured JSON object    │
+             │ - Conforms to schema        │
+             │ - Additional token usage    │
+             │                             │
+             ▼                             ▼
+┌────────────────────────────────────────────┐
+│   Workflow Action Result                   │
+│  - If schema: structured object            │
+│  - If no schema: { response: "text..." }   │
+│  - Available to next workflow steps        │
+│  - Can be referenced: {{stepId.fieldName}} │
+└────────────┬───────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Next Workflow Step                    │
+│  - Can use AI action result data        │
+│  - Examples: Send email, Create record  │
+└─────────────────────────────────────────┘
+```
+
+**Key Prompts Used:**
+1. Workflow execution system prompt: `"You are executing as part of a workflow automation. {agent.prompt}"`
+2. Agent's specific prompt (appended to system prompt)
+3. OUTPUT_GENERATOR prompt (if structured output needed)
+4. User-provided workflow prompt
+
+**Data References in Prompts:**
+- User can reference previous steps: `{{step1.fieldName}}`
+- User can reference trigger data: `{{trigger.recordId}}`
+- Agent sees resolved values in its prompt
+
+**Example Use Case:**
+```
+Trigger: New lead created
+Step 1 (AI Agent): Research company from lead.companyName
+  → Output: { industry: "SaaS", size: "50-100", funding: "Series A" }
+Step 2 (Send Email): Use {{step1.industry}} to personalize email
+```
+
+---
+
