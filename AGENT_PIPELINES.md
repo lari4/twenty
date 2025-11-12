@@ -310,3 +310,147 @@ Step 2 (Send Email): Use {{step1.industry}} to personalize email
 
 ---
 
+## 4. Meeting Transcript Analysis Pipeline
+
+**Purpose:** Processes meeting transcripts to extract summaries, key points, action items, and automatically create notes and tasks in the CRM.
+
+**Components:**
+- Meeting Transcript Webhook Handler
+- OpenAI API (gpt-4o-mini)
+- Twenty REST API
+- Task and Note Creation Services
+
+**Data Flow:**
+
+```
+┌─────────────────────────────────────────┐
+│   Meeting Transcript Submitted          │
+│  Via webhook/API with:                  │
+│  - transcript: full text                │
+│  - meetingTitle: (optional)             │
+│  - meetingDate: (optional)              │
+│  - participants: (optional)             │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   OpenAI Chat Completion                │
+│  Model: gpt-4o-mini                     │
+│  Temperature: 0.3                       │
+│  Response Format: JSON                  │
+└────────────┬────────────────────────────┘
+             │
+             │ System Prompt (Advanced Version):
+             │ "You are a meeting analysis assistant.
+             │  When multiple people work on the same
+             │  deliverable, create ONE task (not multiple).
+             │  ALWAYS assign tasks to someone and ALWAYS
+             │  extract due dates when time references are
+             │  mentioned..."
+             │
+             │ User Prompt:
+             │ "Analyze the following meeting transcript
+             │  and extract:
+             │  1. A concise summary (2-3 sentences)
+             │  2. Key discussion points (bullet list)
+             │  3. Action items with titles, descriptions,
+             │     and any mentioned assignees or due dates
+             │
+             │  🚨 CRITICAL RULE: When multiple people work
+             │  on same deliverable → ONE task only
+             │  - Task title = main deliverable
+             │  - Assignee = person doing FINAL/CRITICAL step
+             │  - Description = ALL people and roles
+             │
+             │  Priority order for assignees:
+             │  reviewer > creator, coordinator > contributor
+             │
+             │  Transcript: {transcript}"
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   AI Analysis Result                    │
+│  {                                      │
+│    summary: "Meeting focused on...",    │
+│    keyPoints: ["Discussed X", "..."],   │
+│    actionItems: [                       │
+│      {                                  │
+│        title: "Complete report",        │
+│        description: "Full context...",  │
+│        assignee: "John",                │
+│        dueDate: "2025-11-15"           │
+│      }                                  │
+│    ],                                   │
+│    commitments: []                      │
+│  }                                      │
+└────────────┬────────────────────────────┘
+             │
+             ├─────────────────┬──────────────────┐
+             │                 │                  │
+             ▼                 ▼                  ▼
+┌──────────────────┐  ┌───────────────┐  ┌──────────────────┐
+│  Create Note     │  │ Create Tasks  │  │ Link Records     │
+│  via REST API    │  │ via REST API  │  │ (Person/Company) │
+│                  │  │               │  │                  │
+│  POST /notes     │  │ POST /tasks   │  │ Update relations │
+│  {               │  │ (one per      │  │ between entities │
+│    title: "...", │  │  action item) │  │                  │
+│    bodyV2: {     │  │               │  │                  │
+│      markdown    │  │               │  │                  │
+│    }             │  │               │  │                  │
+│  }               │  │               │  │                  │
+└──────────────────┘  └───────────────┘  └──────────────────┘
+             │                 │                  │
+             └─────────────────┴──────────────────┘
+                               │
+                               ▼
+             ┌─────────────────────────────────────┐
+             │   Return Success Response           │
+             │  - noteId                           │
+             │  - taskIds: []                      │
+             │  - linkedPersonIds: []              │
+             │  - message: "Processing complete"   │
+             └─────────────────────────────────────┘
+```
+
+**Key Prompts Used:**
+1. **Simple Version**: Basic meeting analysis system prompt
+2. **Advanced Version**: Task consolidation system prompt with priority rules
+
+**Task Consolidation Logic (Advanced):**
+
+```
+Input: "Brian will finalize deck. Irfan will review before Monday."
+
+❌ WRONG (2 tasks):
+  Task 1: Finalize deck → Brian
+  Task 2: Review deck → Irfan
+
+✅ CORRECT (1 task):
+  Task: "Finalize and present investor deck"
+  Assignee: Irfan (reviewer - higher priority than creator)
+  Due Date: "2025-11-03" (next Monday)
+  Description: "Brian will finalize the deck. Irfan will review
+               before the presentation on Monday."
+```
+
+**Assignee Priority Rules:**
+1. Reviewer > Creator
+2. Coordinator > Contributor
+3. Approver > Submitter
+4. Presenter > Preparer
+
+**Date Parsing Examples:**
+- "next Monday" → Calculate from meeting date
+- "end of week" → Following Friday
+- "in 3 days" → Meeting date + 3 days
+- "November 15" → "2025-11-15"
+
+**Error Handling:**
+- Failed AI parsing → Use fallback title from transcript
+- Missing assignee → Create unassigned task
+- Person not found → Link task to meeting participant or leave unlinked
+- Invalid date → Omit due date field
+
+---
+
