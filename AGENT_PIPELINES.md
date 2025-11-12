@@ -454,3 +454,522 @@ Input: "Brian will finalize deck. Irfan will review before Monday."
 
 ---
 
+## 5. Agent Execution Pipeline
+
+**Purpose:** Core pipeline for executing any AI agent with tools, permissions, and context. This is the fundamental execution flow used by all agent types.
+
+**Components:**
+- Agent Execution Service
+- AI Model Registry
+- Tool Generator Service
+- Tool Adapter Service
+- Permission System
+
+**Data Flow:**
+
+```
+┌─────────────────────────────────────────┐
+│   Agent Execution Request               │
+│  Input:                                 │
+│  - agent: AgentEntity                   │
+│  - userPrompt: string                   │
+│  - schema: (optional) OutputSchema      │
+│  - actorContext: permissions            │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   1. Resolve Model Configuration        │
+│  - Check agent.modelId                  │
+│  - If "auto": use default model         │
+│  - If specific: validate availability   │
+│  - Return LanguageModel instance        │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   2. Get Agent Role & Permissions       │
+│  - Query RoleTargetsEntity              │
+│  - Find role assigned to agent          │
+│  - Build RolePermissionConfig           │
+│    (unionOf, intersectionOf)            │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   3. Generate Tools (ToolSet)           │
+│  A. Database Tools (Dynamic)            │
+│     - Query workspace object metadata   │
+│     - Generate CRUD tools per object    │
+│     - Apply permission filters          │
+│     - Examples:                         │
+│       * findManyCompany                 │
+│       * createOnePerson                 │
+│       * updateOneTask                   │
+│  B. Action Tools (Static)               │
+│     - HTTP Tool (if permitted)          │
+│     - Send Email Tool (if permitted)    │
+│     - Search Articles Tool              │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   4. Build System Prompt                │
+│  Base prompt depends on context:        │
+│  - Chat: AGENT_CHAT + agent.prompt      │
+│  - Workflow: "You are executing as      │
+│    part of a workflow automation.       │
+│    {agent.prompt}"                      │
+│  - Handoff: agent.prompt directly       │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   5. Execute with generateText()        │
+│  Configuration:                         │
+│  - system: built system prompt          │
+│  - prompt: userPrompt                   │
+│  - tools: generated ToolSet             │
+│  - model: resolved model                │
+│  - stopWhen: stepCountIs(MAX_STEPS)     │
+│  - experimental_telemetry: enabled      │
+│                                         │
+│  Execution:                             │
+│  - Agent analyzes prompt                │
+│  - Decides which tools to call          │
+│  - Executes tools sequentially          │
+│  - Continues until complete or max steps│
+└────────────┬────────────────────────────┘
+             │
+             │ Returns:
+             │ - text: agent's response
+             │ - steps: tool call history
+             │ - usage: token counts
+             │
+             ▼
+        ┌────┴────┐
+        │         │
+        │ Schema  │ No → Return text response
+        │ Provided│      { response: text }
+        │    ?    │
+        └────┬────┘
+             │ Yes
+             ▼
+┌─────────────────────────────────────────┐
+│   6. Generate Structured Output         │
+│  (Optional - only if schema provided)   │
+│                                         │
+│  Uses generateObject():                 │
+│  - system: OUTPUT_GENERATOR prompt      │
+│  - prompt: "Based on execution results: │
+│            {text}, generate structured  │
+│            output according to schema"  │
+│  - schema: convertToZod(outputSchema)   │
+│  - model: same model                    │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Agent Execution Result                │
+│  {                                      │
+│    result: object or { response: text },│
+│    usage: {                             │
+│      inputTokens: number,               │
+│      outputTokens: number,              │
+│      totalTokens: number                │
+│    }                                    │
+│  }                                      │
+└─────────────────────────────────────────┘
+```
+
+**Tool Generation Example:**
+
+For a workspace with Company and Person objects, if agent has READ permission:
+
+```javascript
+Tools generated:
+{
+  findManyCompany: {
+    description: "Find multiple Company records with filtering...",
+    parameters: { filter, orderBy, limit, ... }
+  },
+  findOneCompany: {
+    description: "Find a single Company record by ID...",
+    parameters: { id }
+  },
+  findManyPerson: { ... },
+  findOnePerson: { ... }
+}
+
+If agent has WRITE permission, also includes:
+{
+  createOneCompany: { ... },
+  updateOneCompany: { ... },
+  createOnePerson: { ... },
+  updateOnePerson: { ... }
+}
+```
+
+**Permission Model:**
+- **unionOf**: Agent has ANY of the listed roles' permissions (OR logic)
+- **intersectionOf**: Agent has ALL of the listed roles' permissions (AND logic)
+- Can be nested for complex permission logic
+
+**Max Steps Configuration:**
+- Prevents infinite loops in tool calling
+- Typical value: 10-20 steps
+- If reached, execution stops and returns current state
+
+---
+
+## 6. Thread Title Generation Pipeline
+
+**Purpose:** Automatically generates concise, descriptive titles for new chat threads based on the first user message.
+
+**Components:**
+- Agent Title Generation Service
+- AI Model Registry (uses fast model)
+
+**Data Flow:**
+
+```
+┌─────────────────────────────────────────┐
+│   New Chat Thread Created               │
+│  First user message received            │
+│  messageContent: "How do I create..."   │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Agent Title Generation Service        │
+│  1. Get default speed model             │
+│     (haiku or gpt-4o-mini)              │
+│  2. Call generateText()                 │
+└────────────┬────────────────────────────┘
+             │
+             │ Prompt:
+             │ "Generate a concise, descriptive title
+             │  (maximum 60 characters) for a chat thread
+             │  based on the following message. The title
+             │  should capture the main topic or purpose of
+             │  the conversation. Return only the title,
+             │  nothing else. Message: '{messageContent}'"
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   AI Generates Title                    │
+│  Examples:                              │
+│  - "Create Workflow Guide"              │
+│  - "Lead Scoring Setup"                 │
+│  - "Export Contact List"                │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Clean Title Text                      │
+│  - Remove surrounding quotes            │
+│  - Trim whitespace                      │
+│  - Replace multiple spaces              │
+│  - Ensure ≤ 60 characters               │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+        ┌────┴────┐
+        │         │
+        │ Success │ No → Fallback
+        │    ?    ├────────────────┐
+        └────┬────┘                │
+             │ Yes                 │
+             ▼                     ▼
+┌────────────────────┐  ┌─────────────────────┐
+│  Use AI Title      │  │  Fallback Title     │
+│  "Create Workflow  │  │  - Take first 50    │
+│   Guide"           │  │    chars of message │
+│                    │  │  - Add "..." if     │
+│                    │  │    truncated        │
+└────────┬───────────┘  └──────────┬──────────┘
+         │                         │
+         └─────────┬───────────────┘
+                   │
+                   ▼
+         ┌─────────────────────┐
+         │  Set Thread Title   │
+         │  in Database        │
+         └─────────────────────┘
+```
+
+**Error Handling:**
+- AI model unavailable → Use fallback title generation
+- AI call fails → Use fallback title generation
+- Title too long → Truncate to 60 characters
+- Empty title → Use fallback from message content
+
+**Optimization:**
+- Uses fast, cheap model (haiku/gpt-4o-mini)
+- Simple, single-shot generation (no tools)
+- Minimal token usage (~50-100 tokens)
+- Runs asynchronously, doesn't block thread creation
+
+---
+
+## 7. Helper Agent Documentation Search Pipeline
+
+**Purpose:** Specialized pipeline for the Helper Agent to search Twenty documentation and provide accurate, documentation-based answers to user questions.
+
+**Components:**
+- Helper Agent
+- Search Articles Tool
+- Mintlify Documentation API
+- Agent Execution Pipeline (#5)
+
+**Data Flow:**
+
+```
+┌─────────────────────────────────────────┐
+│   User Asks Documentation Question      │
+│  Examples:                              │
+│  - "How do I set up email sync?"        │
+│  - "What is a workflow trigger?"        │
+│  - "How to customize field types?"      │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   AI Router → Selects Helper Agent      │
+│  (See Pipeline #1)                      │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Helper Agent Execution Begins         │
+│  System Prompt includes:                │
+│  - "You are a Helper Agent specialized  │
+│    in assisting users with questions    │
+│    about how to use Twenty CRM"         │
+│  - "Search First: When a user asks a    │
+│    question, use the searchArticles     │
+│    tool to find relevant documentation" │
+│  - "Always base your answers on         │
+│    official Twenty documentation"       │
+└────────────┬────────────────────────────┘
+             │
+             │ Agent analyzes question and
+             │ decides to use searchArticles tool
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Tool Call: searchArticles             │
+│  Input:                                 │
+│  {                                      │
+│    query: "email sync setup"            │
+│  }                                      │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Search Articles Tool Execution        │
+│  1. POST to Mintlify API                │
+│     (or fallback proxy)                 │
+│  2. Search Twenty documentation         │
+│  3. Return top 10 results               │
+└────────────┬────────────────────────────┘
+             │
+             │ Returns:
+             │ {
+             │   success: true,
+             │   message: "Found 5 relevant articles",
+             │   result: [
+             │     {
+             │       title: "Email Sync Setup",
+             │       url: "https://...",
+             │       content: "To set up...",
+             │       snippet: "..."
+             │     },
+             │     ...
+             │   ]
+             │ }
+             │
+             ▼
+┌─────────────────────────────────────────┐
+│   Helper Agent Processes Results        │
+│  1. Read article content                │
+│  2. Synthesize relevant information     │
+│  3. Extract step-by-step instructions   │
+│  4. Note important warnings/prereqs     │
+└────────────┬────────────────────────────┘
+             │
+             ▼
+        ┌────┴────┐
+        │         │
+        │ Need    │ No → Generate response
+        │ More    ├─────────────────┐
+        │ Info?   │                 │
+        └────┬────┘                 │
+             │ Yes                  │
+             │                      │
+             │ Call searchArticles  │
+             │ again with refined   │
+             │ query                │
+             │                      │
+             └──────────────┐       │
+                            │       │
+                            ▼       ▼
+             ┌──────────────────────────────┐
+             │  Helper Agent Response       │
+             │  Formatted with:             │
+             │  - Clear explanation         │
+             │  - Step-by-step guide        │
+             │  - Code examples (if any)    │
+             │  - Important notes           │
+             │  - Links to documentation    │
+             │  - Suggestions for related   │
+             │    topics                    │
+             └──────────────┬───────────────┘
+                            │
+                            ▼
+             ┌──────────────────────────────┐
+             │  Response Delivered to User  │
+             │  Example:                    │
+             │  "To set up email sync:      │
+             │   1. Navigate to Settings... │
+             │   2. Connect your account... │
+             │   ...                        │
+             │   📚 See: [Email Setup](...)"│
+             └──────────────────────────────┘
+```
+
+**Key Features:**
+
+1. **Multi-Search Capability**
+   - Agent can call searchArticles multiple times
+   - Refines queries based on initial results
+   - Combines information from multiple articles
+
+2. **Search Strategy**
+   - First search: Broad query based on user question
+   - Subsequent searches: Specific topics found in initial results
+   - Example: "workflows" → then "workflow triggers" → then "database event triggers"
+
+3. **Response Quality**
+   - Always includes source documentation links
+   - Structures responses with markdown (headings, lists, code blocks)
+   - Provides context and explains concepts
+   - Honest about limitations when docs don't have answers
+
+4. **No Search Results Fallback**
+   ```
+   If searchArticles returns no results:
+   - Agent acknowledges documentation gap honestly
+   - Suggests related topics that might help
+   - Recommends checking Twenty's GitHub or community
+   - Does NOT make up information
+   ```
+
+---
+
+## Summary: Pipeline Interconnections
+
+The seven pipelines documented above work together to create a comprehensive AI agent system in Twenty CRM:
+
+### Primary User-Facing Pipelines
+
+1. **Chat Message Flow** (#1) - Entry point for all user interactions
+   - Calls **AI Router** to select appropriate agent
+   - Uses **Agent Execution** (#5) to run selected agent
+   - May trigger **Agent Handoff** (#2) for specialist consultation
+   - May invoke **Helper Agent Documentation Search** (#7) for help queries
+
+2. **Workflow AI Action** (#3) - Automation integration
+   - Uses **Agent Execution** (#5) as its core
+   - Adds workflow-specific context and structured output
+   - Enables AI agents in automated business processes
+
+3. **Meeting Transcript Analysis** (#4) - Standalone feature
+   - Independent pipeline for meeting processing
+   - Creates notes and tasks automatically
+   - No integration with chat agents (different use case)
+
+### Supporting Pipelines
+
+4. **Agent Execution** (#5) - Core execution engine
+   - Used by pipelines #1, #2, #3, and #7
+   - Handles model selection, tool generation, permissions
+   - Provides consistent execution flow for all agents
+
+5. **Thread Title Generation** (#6) - UX enhancement
+   - Standalone utility pipeline
+   - Runs asynchronously when new threads created
+   - Minimal integration with other pipelines
+
+6. **Helper Agent Documentation Search** (#7) - Specialized flow
+   - Extension of **Agent Execution** (#5)
+   - Specific to Helper Agent's search capability
+   - Called via **Chat Message Flow** (#1)
+
+### Data Flow Between Pipelines
+
+```
+User Message
+     │
+     ├─► Pipeline #1: Chat Message Flow
+     │        │
+     │        ├─► AI Router (select agent)
+     │        │
+     │        ├─► Pipeline #5: Agent Execution
+     │        │        │
+     │        │        └─► If Helper Agent:
+     │        │             Pipeline #7: Doc Search
+     │        │
+     │        └─► If handoff needed:
+     │             Pipeline #2: Agent Handoff
+     │                  │
+     │                  └─► Pipeline #5: Agent Execution
+     │                       (with specialist agent)
+     │
+     └─► Pipeline #6: Thread Title Generation
+          (async, if new thread)
+
+Workflow Trigger
+     │
+     └─► Pipeline #3: Workflow AI Action
+              │
+              └─► Pipeline #5: Agent Execution
+                   (with workflow context)
+
+Meeting Transcript
+     │
+     └─► Pipeline #4: Meeting Analysis
+          (independent, no agent execution)
+```
+
+### Key Integration Points
+
+1. **AI Router** connects user messages to appropriate specialized agents
+2. **Agent Execution** is the core engine used by most pipelines
+3. **Agent Handoff** enables seamless specialist consultation
+4. **Tool System** provides consistent capabilities across all agents
+5. **Permission Model** ensures security across all execution paths
+
+### Token Usage Optimization
+
+- **Router**: Uses fast/cheap models (haiku, gpt-4o-mini)
+- **Title Generation**: Minimal tokens (~50-100 per title)
+- **Helper Agent**: Multiple searches may increase costs
+- **Workflow Actions**: Can use premium models (gpt-4o, claude-sonnet-4)
+- **Meeting Analysis**: Fixed cost per transcript (gpt-4o-mini)
+
+### Error Handling Strategy
+
+All pipelines follow consistent error handling:
+1. Graceful degradation (fallback to Helper Agent)
+2. Clear error messages to users
+3. Logging for debugging
+4. Never expose system internals
+5. Maintain conversation context on errors
+
+---
+
+**End of Pipeline Documentation**
+
+For detailed prompt specifications, see [PROMPTS_DOCUMENTATION.md](./PROMPTS_DOCUMENTATION.md).
+
